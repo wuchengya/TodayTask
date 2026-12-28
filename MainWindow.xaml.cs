@@ -57,7 +57,10 @@ public partial class MainWindow : Window
             ContextMenuStrip = menu,
             Visible = true
         };
-        icon.DoubleClick += (_, _) => RestoreWindow();
+        icon.MouseClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left) RestoreWindow();
+        };
         return icon;
     }
 
