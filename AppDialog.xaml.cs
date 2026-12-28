@@ -1,4 +1,5 @@
 using System.Windows;
+using Brush = System.Windows.Media.Brush;
 
 namespace TodayTasks;
 
@@ -14,10 +15,11 @@ public partial class AppDialog : Window
         if (secondaryText is not null) SecondaryButton.Content = secondaryText;
         if (isError)
         {
+            var dangerBrush = (Brush)FindResource("DangerBrush");
             DialogGlyph.Text = "!";
-            DialogGlyph.Foreground = System.Windows.Media.Brushes.White;
-            ((System.Windows.Controls.Border)DialogGlyph.Parent).Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 87, 105));
-            PrimaryButton.Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(196, 87, 105));
+            DialogGlyph.Foreground = (Brush)FindResource("AccentTextBrush");
+            DialogBadge.Background = dangerBrush;
+            PrimaryButton.Background = dangerBrush;
         }
     }
 

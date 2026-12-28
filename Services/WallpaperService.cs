@@ -21,13 +21,21 @@ public sealed class WallpaperService
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool SystemParametersInfo(uint action, uint parameter, string value, uint flags);
 
-    public string CreateAndSet(DateOnly date, IReadOnlyList<TaskItem> tasks)
+    public string CreateAndSet(DateOnly date, IReadOnlyList<TaskItem> tasks, string outputDirectory)
+    {
+        var path = SaveImage(date, tasks, outputDirectory);
+        if (!SystemParametersInfo(SetDesktopWallpaper, 0, path, UpdateIniFile | SendChange))
+        {
+            throw new InvalidOperationException($"Windows 没能设置壁纸。错误码 {Marshal.GetLastWin32Error()}。\n图片已保存到 {path}");
+        }
+        return path;
+    }
+
+    internal static string SaveImage(DateOnly date, IReadOnlyList<TaskItem> tasks, string outputDirectory)
     {
         var bounds = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
-        var outputDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TodayTasks");
         Directory.CreateDirectory(outputDirectory);
         var path = Path.Combine(outputDirectory, "today-wallpaper.jpg");
-        ClearPreviousWallpapers(outputDirectory, path);
 
         using var bitmap = new Bitmap(bounds.Width, bounds.Height);
         using var graphics = Graphics.FromImage(bitmap);
@@ -59,11 +67,23 @@ public sealed class WallpaperService
             DrawTasks(graphics, bounds, tasks, marginX, marginY, titleFont, textBrush, mutedBrush);
         }
 
-        bitmap.Save(path, ImageFormat.Jpeg);
-        if (!SystemParametersInfo(SetDesktopWallpaper, 0, path, UpdateIniFile | SendChange))
+        var temporaryPath = Path.Combine(outputDirectory, $".today-wallpaper-{Guid.NewGuid():N}.tmp");
+        try
         {
-            throw new InvalidOperationException($"Windows 没能设置壁纸。错误码 {Marshal.GetLastWin32Error()}。");
+            bitmap.Save(temporaryPath, ImageFormat.Jpeg);
+            File.Move(temporaryPath, path, overwrite: true);
         }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
+
+        var normalizedDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
+        if (string.Equals(normalizedDirectory, AppSettings.DataDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearPreviousWallpapers(outputDirectory, path);
+        }
+
         return path;
     }
 

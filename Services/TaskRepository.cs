@@ -10,9 +10,8 @@ public sealed class TaskRepository
 
     public TaskRepository()
     {
-        var appDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TodayTasks");
-        Directory.CreateDirectory(appDirectory);
-        var databasePath = Path.Combine(appDirectory, "tasks.db");
+        Directory.CreateDirectory(AppSettings.DataDirectory);
+        var databasePath = Path.Combine(AppSettings.DataDirectory, "tasks.db");
         _connectionString = new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString();
         Initialize();
     }
@@ -83,6 +82,7 @@ public sealed class TaskRepository
 
     public void Add(DateOnly date, string content)
     {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(content.Length, TaskItem.MaxContentLength, nameof(content));
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = "INSERT INTO Tasks(TaskDate, Content, Status, CreatedAt) VALUES($date, $content, $status, $created)";
@@ -95,6 +95,7 @@ public sealed class TaskRepository
 
     public void UpdateContent(long id, string content)
     {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(content.Length, TaskItem.MaxContentLength, nameof(content));
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = "UPDATE Tasks SET Content = $content WHERE Id = $id";

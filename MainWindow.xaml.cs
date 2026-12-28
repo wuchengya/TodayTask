@@ -1,4 +1,6 @@
+using System.IO;
 using System.Media;
+using System.Security;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -12,6 +14,13 @@ namespace TodayTasks;
 
 public partial class MainWindow : Window
 {
+    private enum Page
+    {
+        Today,
+        History,
+        Settings
+    }
+
     private const string RunKeyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     private const string RunValueName = "TodayTasks";
     private readonly TaskRepository _repository = new();
@@ -19,7 +28,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _reminderTimer = new() { Interval = TimeSpan.FromMinutes(30) };
     private readonly Forms.NotifyIcon _trayIcon;
     private DateOnly _viewDate = DateOnly.FromDateTime(DateTime.Today);
-    private bool _showingHistory;
+    private Page _page;
     private bool _allowClose;
     private bool _initialized;
 
@@ -122,7 +131,7 @@ public partial class MainWindow : Window
     {
         if (_repository.GetForDate(_viewDate).Count >= 10)
         {
-            AppDialog.Info(this, "今天的任务已满", "每天最多添加 10 个任务。完成或删除现有任务后，可以继续管理今天的清单。", "知道了");
+            AppDialog.Info(this, "今天的任务已满", "每天最多添加 10 个任务。删除一项后，可以继续添加新任务。", "知道了");
             return;
         }
 
@@ -174,8 +183,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            var path = _wallpaperService.CreateAndSet(_viewDate, _repository.GetForDate(_viewDate));
-            AppDialog.Info(this, "壁纸已更新", "当天任务已经重新排版并设置为桌面壁纸。\n\n旧的任务壁纸已清理，只保留当前这一张。", "知道了");
+            var path = _wallpaperService.CreateAndSet(_viewDate, _repository.GetForDate(_viewDate), AppSettings.WallpaperDirectory);
+            AppDialog.Info(this, "壁纸已更新", $"桌面壁纸已设置。图片保存在以下位置。\n\n{path}");
         }
         catch (Exception exception)
         {
@@ -185,14 +194,14 @@ public partial class MainWindow : Window
 
     private void TodayNav_Click(object sender, RoutedEventArgs e)
     {
-        _showingHistory = false;
+        ShowPage(Page.Today);
         _viewDate = DateOnly.FromDateTime(DateTime.Today);
         RefreshTasks();
     }
 
     private void HistoryNav_Click(object sender, RoutedEventArgs e)
     {
-        _showingHistory = true;
+        ShowPage(Page.History);
         _viewDate = DateOnly.FromDateTime(DateTime.Today).AddDays(-1);
         HistoryDatePicker.SelectedDate = _viewDate.ToDateTime(TimeOnly.MinValue);
         RefreshTasks();
@@ -200,9 +209,83 @@ public partial class MainWindow : Window
 
     private void HistoryDatePicker_SelectedDateChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_showingHistory || HistoryDatePicker.SelectedDate is not DateTime date) return;
+        if (_page != Page.History || HistoryDatePicker.SelectedDate is not DateTime date) return;
         _viewDate = DateOnly.FromDateTime(date);
         RefreshTasks();
+    }
+
+    private void SettingsNav_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshWallpaperFolder();
+        RefreshThemeOptions();
+        ShowPage(Page.Settings);
+    }
+
+    private void ChooseWallpaperFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var currentFolder = AppSettings.WallpaperDirectory;
+        var dialog = new OpenFolderDialog { Title = "选择图片保存文件夹" };
+        if (Directory.Exists(currentFolder)) dialog.InitialDirectory = currentFolder;
+        if (dialog.ShowDialog(this) == true) SaveWallpaperFolder(dialog.FolderName);
+    }
+
+    private void ResetWallpaperFolder_Click(object sender, RoutedEventArgs e) => SaveWallpaperFolder(null);
+
+    private void SaveWallpaperFolder(string? path)
+    {
+        try
+        {
+            AppSettings.SetWallpaperDirectory(path);
+            RefreshWallpaperFolder();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            AppDialog.Info(this, "无法保存图片位置", exception.Message, isError: true);
+        }
+    }
+
+    private void RefreshWallpaperFolder()
+    {
+        var folder = AppSettings.WallpaperDirectory;
+        WallpaperFolderPath.Text = folder;
+        ResetWallpaperFolder.IsEnabled = !string.Equals(folder, AppSettings.DataDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ThemeOption_Click(object sender, RoutedEventArgs e)
+    {
+        var app = (App)System.Windows.Application.Current;
+        var useDarkTheme = DarkThemeOption.IsChecked == true;
+        if (useDarkTheme == app.IsDarkTheme) return;
+
+        try
+        {
+            AppSettings.UseDarkTheme = useDarkTheme;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            RefreshThemeOptions();
+            AppDialog.Info(this, "无法保存主题", exception.Message, isError: true);
+            return;
+        }
+
+        app.ApplyTheme(useDarkTheme);
+    }
+
+    private void RefreshThemeOptions()
+    {
+        var app = (App)System.Windows.Application.Current;
+        LightThemeOption.IsChecked = !app.IsDarkTheme;
+        DarkThemeOption.IsChecked = app.IsDarkTheme;
+    }
+
+    private void ShowPage(Page page)
+    {
+        _page = page;
+        TasksPage.Visibility = page == Page.Settings ? Visibility.Collapsed : Visibility.Visible;
+        SettingsPage.Visibility = page == Page.Settings ? Visibility.Visible : Visibility.Collapsed;
+        SetNavSelected(TodayNav, page == Page.Today);
+        SetNavSelected(HistoryNav, page == Page.History);
+        SetNavSelected(SettingsNav, page == Page.Settings);
     }
 
     private void AutoStartCheck_Changed(object sender, RoutedEventArgs e)
@@ -233,9 +316,10 @@ public partial class MainWindow : Window
 
     private void RefreshTasks()
     {
+        var showingHistory = _page == Page.History;
         var tasks = _repository.GetForDate(_viewDate);
         TaskList.ItemsSource = tasks;
-        TaskList.IsEnabled = !_showingHistory;
+        TaskList.IsEnabled = !showingHistory;
         var done = tasks.Count(task => task.Status == TaskState.Completed);
         var active = tasks.Count(task => task.Status == TaskState.InProgress);
         TotalCount.Text = tasks.Count.ToString();
@@ -244,29 +328,23 @@ public partial class MainWindow : Window
 
         var dateText = _viewDate.ToDateTime(TimeOnly.MinValue).ToString("yyyy年M月d日  dddd");
         DateSubtitle.Text = dateText;
-        PageTitle.Text = _showingHistory ? "历史记录" : "今天";
-        ListHeading.Text = _showingHistory ? "这一天的任务" : "今天要做";
-        ListSubheading.Text = _showingHistory ? "按日期回看每天完成的事情" : "先专注于眼前的一件事";
-        HistoryControls.Visibility = _showingHistory ? Visibility.Visible : Visibility.Collapsed;
-        WallpaperButton.Visibility = _showingHistory ? Visibility.Collapsed : Visibility.Visible;
-        AddButton.Visibility = _showingHistory ? Visibility.Collapsed : Visibility.Visible;
-        AddButton.IsEnabled = !_showingHistory && tasks.Count < 10;
+        PageTitle.Text = showingHistory ? "历史记录" : "今天";
+        ListHeading.Text = showingHistory ? "这一天的任务" : "今天要做";
+        ListSubheading.Text = showingHistory ? "按日期回看每天完成的事情" : "先专注于眼前的一件事";
+        HistoryControls.Visibility = showingHistory ? Visibility.Visible : Visibility.Collapsed;
+        WallpaperButton.Visibility = showingHistory ? Visibility.Collapsed : Visibility.Visible;
+        AddButton.Visibility = showingHistory ? Visibility.Collapsed : Visibility.Visible;
+        AddButton.IsEnabled = !showingHistory && tasks.Count < 10;
         AddButton.Content = tasks.Count >= 10 ? "已达 10 项上限" : "＋  新建任务";
         EmptyState.Visibility = tasks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyTitle.Text = _showingHistory ? "这天没有任务记录" : "今天还没有任务";
-        EmptyDescription.Text = _showingHistory ? "试试其他日期。" : "把想完成的事情记下来，开始今天的节奏。";
-        UpdateNavigationState();
+        EmptyTitle.Text = showingHistory ? "这天没有任务记录" : "今天还没有任务";
+        EmptyDescription.Text = showingHistory ? "试试其他日期。" : "把想完成的事情记下来，开始今天的节奏。";
     }
 
-    private void UpdateNavigationState()
+    private static void SetNavSelected(WpfButton button, bool selected)
     {
-        var selectedBackground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(52, 58, 80));
-        var selectedForeground = System.Windows.Media.Brushes.White;
-        var normalBackground = System.Windows.Media.Brushes.Transparent;
-        var normalForeground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(197, 202, 215));
-        TodayNav.Background = _showingHistory ? normalBackground : selectedBackground;
-        TodayNav.Foreground = _showingHistory ? normalForeground : selectedForeground;
-        HistoryNav.Background = _showingHistory ? selectedBackground : normalBackground;
-        HistoryNav.Foreground = _showingHistory ? selectedForeground : normalForeground;
+        if (selected) button.SetResourceReference(WpfButton.BackgroundProperty, "AccentLightBrush");
+        else button.Background = System.Windows.Media.Brushes.Transparent;
+        button.SetResourceReference(WpfButton.ForegroundProperty, selected ? "AccentBrush" : "MutedBrush");
     }
 }

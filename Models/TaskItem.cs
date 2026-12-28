@@ -9,6 +9,8 @@ public enum TaskState
 
 public sealed class TaskItem
 {
+    public const int MaxContentLength = 500;
+
     public long Id { get; init; }
     public required string TaskDate { get; init; }
     public required string Content { get; init; }
