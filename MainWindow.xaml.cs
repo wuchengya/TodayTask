@@ -4,6 +4,7 @@ using System.Security;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
 using TodayTasks.Models;
 using TodayTasks.Services;
@@ -18,34 +19,29 @@ public partial class MainWindow : Window
     {
         Today,
         History,
+        TaskTypes,
         Settings
     }
 
-    private const string RunKeyPath = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    private const string RunValueName = "TodayTasks";
     private readonly TaskRepository _repository = new();
     private readonly WallpaperService _wallpaperService = new();
-    private readonly DispatcherTimer _reminderTimer = new() { Interval = TimeSpan.FromMinutes(30) };
+    private readonly DispatcherTimer _reminderTimer = new();
     private readonly Forms.NotifyIcon _trayIcon;
+    private IReadOnlyList<TaskType> _taskTypes = [];
     private DateOnly _viewDate = DateOnly.FromDateTime(DateTime.Today);
     private Page _page;
     private bool _allowClose;
-    private bool _initialized;
 
     public MainWindow()
     {
         InitializeComponent();
         _trayIcon = CreateTrayIcon();
+        var reminderMinutes = AppSettings.ReminderIntervalMinutes;
+        ReminderIntervalInput.Text = reminderMinutes.ToString();
+        _reminderTimer.Interval = TimeSpan.FromMinutes(reminderMinutes);
         _reminderTimer.Tick += ReminderTimer_Tick;
         _reminderTimer.Start();
-
-        AutoStartCheck.IsChecked = ReadAutoStart();
-        if (ReadAutoStart() is null)
-        {
-            AutoStartCheck.IsChecked = true;
-            SetAutoStart(true);
-        }
-        _initialized = true;
+        InitializeAutoStart();
         RefreshTasks();
     }
 
@@ -124,7 +120,7 @@ public partial class MainWindow : Window
         var activeTask = _repository.GetInProgress(DateOnly.FromDateTime(DateTime.Today));
         if (activeTask is null) return;
         _trayIcon.Visible = true;
-        _trayIcon.ShowBalloonTip(7000, "正在进行", activeTask.Content, Forms.ToolTipIcon.Info);
+        _trayIcon.ShowBalloonTip(7000, $"任务进度 {activeTask.ProgressText}", activeTask.Content, Forms.ToolTipIcon.Info);
     }
 
     private void AddButton_Click(object sender, RoutedEventArgs e)
@@ -135,9 +131,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        var dialog = new TaskTextDialog("新建任务") { Owner = this };
+        var dialog = new TaskTextDialog(_repository.GetTaskTypes()) { Owner = this };
         if (dialog.ShowDialog() != true) return;
-        _repository.Add(_viewDate, dialog.TaskContent);
+        if (!_repository.Add(_viewDate, dialog.TaskContent, dialog.ProgressTotal, dialog.TaskTypeId))
+            AppDialog.Info(this, "无法保存任务", "选中的类型已被删除，请重新选择。", isError: true);
         RefreshTasks();
     }
 
@@ -146,10 +143,61 @@ public partial class MainWindow : Window
         if (sender is not WpfButton { Tag: long id }) return;
         var task = _repository.GetForDate(_viewDate).FirstOrDefault(item => item.Id == id);
         if (task is null) return;
-        var dialog = new TaskTextDialog("编辑任务", task.Content) { Owner = this };
+        var dialog = new TaskTextDialog(_repository.GetTaskTypes(), task) { Owner = this };
         if (dialog.ShowDialog() != true) return;
-        _repository.UpdateContent(id, dialog.TaskContent);
+        if (!_repository.UpdateTask(id, dialog.TaskContent, dialog.ProgressTotal, dialog.TaskTypeId))
+            AppDialog.Info(this, "无法保存任务", "任务或选中的类型已被删除，请刷新后再试。", isError: true);
         RefreshTasks();
+    }
+
+    private void DecreaseTaskProgress_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetProgressTask(sender) is { } task) SaveTaskProgress(task, task.ProgressDone - 1);
+    }
+
+    private void IncreaseTaskProgress_Click(object sender, RoutedEventArgs e)
+    {
+        if (GetProgressTask(sender) is { } task) SaveTaskProgress(task, task.ProgressDone + 1);
+    }
+
+    private TaskItem? GetProgressTask(object sender) =>
+        _page == Page.Today && sender is FrameworkElement { DataContext: TaskItem { CanUpdateProgress: true } task }
+            ? task
+            : null;
+
+    private void TaskProgress_MouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0 || GetProgressTask(sender) is not { } task) return;
+        e.Handled = true;
+        SaveTaskProgress(task, task.ProgressDone + Math.Sign(e.Delta));
+    }
+
+    private void TaskProgress_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (GetProgressTask(sender) is not { } task || sender is not FrameworkElement track || track.ActualWidth <= 0)
+            return;
+
+        var fraction = e.GetPosition(track).X / track.ActualWidth;
+        SaveTaskProgress(task, (int)Math.Ceiling(fraction * task.ProgressTotal));
+        e.Handled = true;
+    }
+
+    private void SaveTaskProgress(TaskItem task, int progress)
+    {
+        var nextProgress = Math.Clamp(progress, 0, task.ProgressTotal);
+        if (nextProgress == task.ProgressDone) return;
+
+        try
+        {
+            if (_repository.UpdateProgress(task, nextProgress) is int savedProgress)
+                task.ProgressDone = savedProgress;
+            else
+                RefreshTasks();
+        }
+        catch (SqliteException exception)
+        {
+            AppDialog.Info(this, "无法保存进度", exception.Message, isError: true);
+        }
     }
 
     private void DeleteTask_Click(object sender, RoutedEventArgs e)
@@ -168,14 +216,22 @@ public partial class MainWindow : Window
         var task = _repository.GetForDate(_viewDate).FirstOrDefault(item => item.Id == id);
         if (task is null) return;
 
+        if (task.Status == TaskState.InProgress)
+        {
+            var completionDialog = new TaskCompletionDialog { Owner = this };
+            if (completionDialog.ShowDialog() != true) return;
+            _repository.SetStatus(task, TaskState.Completed, completionDialog.Learning);
+            SystemSounds.Asterisk.Play();
+            RefreshTasks();
+            return;
+        }
+
         var nextStatus = task.Status switch
         {
             TaskState.Pending => TaskState.InProgress,
-            TaskState.InProgress => TaskState.Completed,
             _ => TaskState.Pending
         };
         _repository.SetStatus(task, nextStatus);
-        if (nextStatus == TaskState.Completed) SystemSounds.Asterisk.Play();
         RefreshTasks();
     }
 
@@ -212,6 +268,61 @@ public partial class MainWindow : Window
         if (_page != Page.History || HistoryDatePicker.SelectedDate is not DateTime date) return;
         _viewDate = DateOnly.FromDateTime(date);
         RefreshTasks();
+    }
+
+    private void TaskTypesNav_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshTaskTypes();
+        ShowPage(Page.TaskTypes);
+    }
+
+    private void AddTaskType_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new TaskTypeDialog(null, _repository.AddTaskType) { Owner = this };
+        if (dialog.ShowDialog() == true) RefreshTaskTypes();
+    }
+
+    private void EditTaskType_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: TaskType { IsDefault: false } taskType }) return;
+        var dialog = new TaskTypeDialog(taskType, name => _repository.RenameTaskType(taskType.Id, name)) { Owner = this };
+        if (dialog.ShowDialog() == true) RefreshTaskTypes();
+    }
+
+    private void DeleteTaskType_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: TaskType { IsDefault: false } taskType }) return;
+        var message = $"删除“{taskType.Name}”后，该类型下的任务会移到“{TaskType.DefaultName}”。";
+        if (!AppDialog.Confirm(this, "删除任务类型", message, "删除", "取消")) return;
+
+        try
+        {
+            _repository.DeleteTaskType(taskType.Id);
+            RefreshTaskTypes();
+        }
+        catch (SqliteException exception)
+        {
+            AppDialog.Info(this, "无法删除任务类型", exception.Message, isError: true);
+        }
+    }
+
+    private void RefreshTaskTypes()
+    {
+        _taskTypes = _repository.GetTaskTypes();
+        FilterTaskTypes();
+    }
+
+    private void TaskTypeSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (TaskTypesList is not null) FilterTaskTypes();
+    }
+
+    private void FilterTaskTypes()
+    {
+        var search = TaskTypeSearch.Text.Trim();
+        TaskTypesList.ItemsSource = _taskTypes
+            .Where(type => type.Name.Contains(search, StringComparison.CurrentCultureIgnoreCase))
+            .ToArray();
     }
 
     private void SettingsNav_Click(object sender, RoutedEventArgs e)
@@ -251,6 +362,41 @@ public partial class MainWindow : Window
         ResetWallpaperFolder.IsEnabled = !string.Equals(folder, AppSettings.DataDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
+    private void SaveReminderInterval_Click(object sender, RoutedEventArgs e)
+    {
+        ReminderIntervalStatus.Text = "";
+        if (!int.TryParse(ReminderIntervalInput.Text, out var minutes) ||
+            minutes is < AppSettings.MinReminderMinutes or > AppSettings.MaxReminderMinutes)
+        {
+            AppDialog.Info(this, "提醒间隔无效",
+                $"请输入 {AppSettings.MinReminderMinutes} 到 {AppSettings.MaxReminderMinutes} 之间的整数分钟。", isError: true);
+            ReminderIntervalInput.Focus();
+            ReminderIntervalInput.SelectAll();
+            return;
+        }
+
+        try
+        {
+            AppSettings.ReminderIntervalMinutes = minutes;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            AppDialog.Info(this, "无法保存提醒间隔", exception.Message, isError: true);
+            return;
+        }
+
+        _reminderTimer.Stop();
+        _reminderTimer.Interval = TimeSpan.FromMinutes(minutes);
+        _reminderTimer.Start();
+        ReminderIntervalInput.Text = minutes.ToString();
+        ReminderIntervalStatus.Text = "已保存";
+    }
+
+    private void ReminderIntervalInput_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ReminderIntervalStatus is not null) ReminderIntervalStatus.Text = "";
+    }
+
     private void ThemeOption_Click(object sender, RoutedEventArgs e)
     {
         var app = (App)System.Windows.Application.Current;
@@ -281,37 +427,41 @@ public partial class MainWindow : Window
     private void ShowPage(Page page)
     {
         _page = page;
-        TasksPage.Visibility = page == Page.Settings ? Visibility.Collapsed : Visibility.Visible;
+        TasksPage.Visibility = page is Page.Today or Page.History ? Visibility.Visible : Visibility.Collapsed;
+        TaskTypesPage.Visibility = page == Page.TaskTypes ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == Page.Settings ? Visibility.Visible : Visibility.Collapsed;
         SetNavSelected(TodayNav, page == Page.Today);
         SetNavSelected(HistoryNav, page == Page.History);
+        SetNavSelected(TaskTypesNav, page == Page.TaskTypes);
         SetNavSelected(SettingsNav, page == Page.Settings);
     }
 
-    private void AutoStartCheck_Changed(object sender, RoutedEventArgs e)
+    private void InitializeAutoStart()
     {
-        if (!_initialized) return;
-        SetAutoStart(AutoStartCheck.IsChecked == true);
-    }
-
-    private bool? ReadAutoStart()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-        return key?.GetValue(RunValueName) is string ? true : null;
-    }
-
-    private static void SetAutoStart(bool enabled)
-    {
-        using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
-        if (!enabled)
+        try
         {
-            key.DeleteValue(RunValueName, throwOnMissingValue: false);
-            return;
+            var enabled = AppSettings.AutoStartEnabled;
+            AppSettings.SyncAutoStart(enabled);
+            AutoStartCheck.IsChecked = enabled;
         }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Loaded += (_, _) => AppDialog.Info(this, "无法配置开机启动", exception.Message, isError: true);
+        }
+    }
 
-        var executable = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(executable)) return;
-        key.SetValue(RunValueName, $"\"{executable}\"", RegistryValueKind.String);
+    private void AutoStartCheck_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = AutoStartCheck.IsChecked == true;
+        try
+        {
+            AppSettings.SetAutoStart(enabled);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            AutoStartCheck.IsChecked = !enabled;
+            AppDialog.Info(this, "无法保存开机启动设置", exception.Message, isError: true);
+        }
     }
 
     private void RefreshTasks()

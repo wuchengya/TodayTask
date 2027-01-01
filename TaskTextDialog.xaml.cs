@@ -6,12 +6,22 @@ namespace TodayTasks;
 public partial class TaskTextDialog : Window
 {
     public string TaskContent => TaskInput.Text.Trim();
+    public int ProgressTotal => (int)ProgressTotalInput.SelectedItem;
+    public long TaskTypeId => (long)TaskTypeInput.SelectedValue;
 
-    public TaskTextDialog(string title, string? content = null)
+    public TaskTextDialog(IReadOnlyList<TaskType> taskTypes, TaskItem? task = null)
     {
         InitializeComponent();
-        DialogTitle.Text = title;
-        TaskInput.Text = content ?? string.Empty;
+        Title = DialogTitle.Text = task is null ? "新建任务" : "编辑任务";
+        TaskInput.Text = task?.Content ?? string.Empty;
+        TaskTypeInput.ItemsSource = taskTypes;
+        if (task is not null)
+            TaskTypeInput.SelectedValue = task.TaskTypeId;
+
+        ProgressTotalInput.ItemsSource = Enumerable.Range(
+            TaskItem.MinProgressTotal, TaskItem.MaxProgressTotal - TaskItem.MinProgressTotal + 1);
+        ProgressTotalInput.SelectedItem = task?.ProgressTotal ?? TaskItem.MinProgressTotal;
+        ProgressTotalInput.IsEnabled = task?.CanEditProgressTotal ?? true;
         TaskInput.TextChanged += (_, _) => UpdateTaskLength();
         UpdateTaskLength();
         Loaded += (_, _) =>
@@ -34,6 +44,13 @@ public partial class TaskTextDialog : Window
         if (TaskInput.Text.Length > TaskItem.MaxContentLength)
         {
             AppDialog.Info(this, "任务内容过长", $"请把任务内容缩短至 {TaskItem.MaxContentLength} 字以内。");
+            return;
+        }
+
+        if (TaskTypeInput.SelectedValue is not long)
+        {
+            AppDialog.Info(this, "请选择任务类型", "选择一个任务类型后即可保存。");
+            TaskTypeInput.Focus();
             return;
         }
 

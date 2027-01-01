@@ -1,0 +1,18 @@
+<Window x:Class="TodayTasks.TaskCompletionDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="完成任务" Width="500" Height="350" WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize" ShowInTaskbar="False" Background="{DynamicResource CanvasBrush}" FontFamily="Segoe UI">
+    <Grid Margin="24">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <TextBlock Text="任务完成" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource InkBrush}" />
+        <TextBlock Grid.Row="1" Text="要不要记录一下这次的收获？" FontSize="13" Foreground="{DynamicResource MutedBrush}" Margin="0,7,0,13" />
+        <TextBox x:Name="LearningInput" Grid.Row="2" AcceptsReturn="True" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="任务收获" />
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,17,0,0">
+            <Button Content="取消" Padding="13,9" Margin="0,0,8,0" IsCancel="True" />
+            <Button Content="不记录，直接完成" Padding="13,9" Margin="0,0,8,0" Click="Skip_Click" />
+            <Button Content="保存收获" Style="{StaticResource PrimaryButtonStyle}" Padding="16,9" IsDefault="True" Click="Save_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -125,7 +125,7 @@ public sealed class WallpaperService
                 {
                     var textWidth = Math.Max(80, cardWidth - 46);
                     var contentSize = graphics.MeasureString(tasks[index].Content, taskFont, (int)textWidth);
-                    cardHeights[index] = Math.Max(62, contentSize.Height + statusFont.GetHeight(graphics) + 25);
+                    cardHeights[index] = Math.Max(82, contentSize.Height + statusFont.GetHeight(graphics) * 2 + 32);
                     columnHeights[index % columns] += cardHeights[index];
                 }
 
@@ -142,7 +142,7 @@ public sealed class WallpaperService
         var fallbackY = top;
         foreach (var task in tasks)
         {
-            var text = $"• {task.Content}   [{task.StatusText}]";
+            var text = $"• [{task.StatusText} · 进度 {task.ProgressText}]   {task.Content}";
             graphics.DrawString(text, fallbackFont, textBrush, new DrawingRectangleF(marginX, fallbackY, availableWidth, fallbackFont.GetHeight(graphics) * 2));
             fallbackY += fallbackFont.GetHeight(graphics) * 2;
         }
@@ -177,8 +177,20 @@ public sealed class WallpaperService
             var content = $"{index + 1:00}   {task.Content}";
             graphics.DrawString(content, taskFont, textBrush,
                 new RectangleF(x + 34, y + 12, cardWidth - 48, cardHeight - statusFont.GetHeight(graphics) - 19));
-            graphics.DrawString(task.StatusText, statusFont, statusBrush,
-                new PointF(x + 34, y + cardHeight - statusFont.GetHeight(graphics) - 9));
+            var statusY = y + cardHeight - statusFont.GetHeight(graphics) * 2 - 14;
+            graphics.DrawString($"{task.StatusText}  进度 {task.ProgressText}", statusFont, statusBrush,
+                new PointF(x + 34, statusY));
+
+            var track = new RectangleF(x + 34, y + cardHeight - 9, cardWidth - 50, 4);
+            using var trackBrush = new SolidBrush(DrawingColor.FromArgb(65, 230, 239, 233));
+            graphics.FillRectangle(trackBrush, track);
+            if (task.ProgressDone > 0)
+            {
+                var progress = new RectangleF(track.X, track.Y,
+                    track.Width * task.ProgressDone / task.ProgressTotal, track.Height);
+                using var progressBrush = new SolidBrush(statusColor);
+                graphics.FillRectangle(progressBrush, progress);
+            }
 
             columnY[column] += cardHeight + verticalGap;
         }
